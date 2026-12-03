@@ -59,6 +59,24 @@ public:
   // use ssid from prefs, or fallback to ssid from build flags
   const char* getWifiSSID() const { return wifi_ssid[0] ? wifi_ssid : WIFI_SSID; }
 #endif
+#ifdef WITH_HTTP_CHANNEL_FORWARD
+  // runtime overrides of the HTTP_FORWARD_URL / HTTP_FORWARD_CHANNEL_MASK build flags
+  char http_url[128] = {0};          // if empty, the build flag URL is used
+  uint8_t http_channels[8] = {0};    // little-endian uint64 bitmask, bit n = channel n
+  uint8_t http_channels_set = 0;     // 0 = use the build flag mask
+  char http_auth[128] = {0};         // Authorization header value; empty = no header (if http_auth_set)
+  uint8_t http_auth_set = 0;         // 0 = use the HTTP_FORWARD_AUTH build flag
+
+  uint64_t getHttpChannels() const {
+    uint64_t mask = 0;
+    for (int i = 7; i >= 0; i--) mask = (mask << 8) | http_channels[i];
+    return mask;
+  }
+  void setHttpChannels(uint64_t mask) {
+    for (int i = 0; i < 8; i++) { http_channels[i] = (uint8_t)mask; mask >>= 8; }
+    http_channels_set = 1;
+  }
+#endif
 
 private:
   class RadioPrefs : public CommonRadioPrefs {
@@ -190,6 +208,23 @@ private:
   WiFiPrefs wifi;
 #endif
 
+#ifdef WITH_HTTP_CHANNEL_FORWARD
+  class HttpPrefs : public ConfigSerializer {
+    NodePrefs* _parent;
+  protected:
+    void structure() override {
+      def("url", _parent->http_url, sizeof(_parent->http_url));
+      def("channels", (void*)_parent->http_channels, sizeof(_parent->http_channels));
+      def("ch_set", _parent->http_channels_set);
+      def("auth", _parent->http_auth, sizeof(_parent->http_auth));
+      def("auth_set", _parent->http_auth_set);
+    }
+  public:
+    HttpPrefs(NodePrefs* parent) : _parent(parent) { }
+  };
+  HttpPrefs http;
+#endif
+
 protected:
   void structure() override {
     def("name", node_name, sizeof(node_name));
@@ -205,11 +240,17 @@ protected:
 #ifdef WIFI_STA_ENABLED
     def("wifi", wifi);
 #endif
+#ifdef WITH_HTTP_CHANNEL_FORWARD
+    def("http", http);
+#endif
   }
 public:
   NodePrefs() : radio(this), gps(this), companion(this), custom(&radio)
 #ifdef WIFI_STA_ENABLED
     , wifi(this)
+#endif
+#ifdef WITH_HTTP_CHANNEL_FORWARD
+    , http(this)
 #endif
   {
     node_name[0] = 0;

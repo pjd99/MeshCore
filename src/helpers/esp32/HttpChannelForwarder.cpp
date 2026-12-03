@@ -16,12 +16,54 @@
 #define WIFI_WAIT_POLL_MS   1000
 #define RETRY_BASE_DELAY_MS 1000
 
+HttpChannelForwarder::HttpChannelForwarder()
+    : _queue(NULL), _task(NULL), _channel_mask(HTTP_FORWARD_CHANNEL_MASK),
+      _n_sent(0), _n_failed(0), _n_dropped(0), _has_url(false) {
+  portMUX_INITIALIZE(&_url_lock);
+  setUrl(NULL);
+  setAuth(NULL);
+}
+
+bool HttpChannelForwarder::setAuth(const char* auth) {
+  if (auth == NULL) auth = HTTP_FORWARD_AUTH;
+  size_t len = strlen(auth);
+  if (len >= sizeof(_auth)) return false;
+
+  portENTER_CRITICAL(&_url_lock);
+  memcpy(_auth, auth, len + 1);
+  portEXIT_CRITICAL(&_url_lock);
+  return true;
+}
+
+size_t HttpChannelForwarder::getAuthLength() {
+  portENTER_CRITICAL(&_url_lock);
+  size_t len = strlen(_auth);
+  portEXIT_CRITICAL(&_url_lock);
+  return len;
+}
+
+bool HttpChannelForwarder::setUrl(const char* url) {
+  if (url == NULL || url[0] == 0) url = HTTP_FORWARD_URL;
+  size_t len = strlen(url);
+  if (len >= sizeof(_url)) return false;
+
+  portENTER_CRITICAL(&_url_lock);
+  memcpy(_url, url, len + 1);
+  _has_url = len > 0;
+  portEXIT_CRITICAL(&_url_lock);
+  return true;
+}
+
+void HttpChannelForwarder::getUrl(char* dest, size_t dest_size) {
+  if (dest_size == 0) return;
+  portENTER_CRITICAL(&_url_lock);
+  strncpy(dest, _url, dest_size - 1);
+  portEXIT_CRITICAL(&_url_lock);
+  dest[dest_size - 1] = 0;
+}
+
 bool HttpChannelForwarder::begin() {
   if (_queue) return true;   // already started
-  if (HTTP_FORWARD_URL[0] == 0) {
-    HTTP_FWD_DEBUG_PRINTLN("no URL configured, forwarding disabled");
-    return false;
-  }
 
   _queue = xQueueCreate(HTTP_FORWARD_QUEUE_SIZE, sizeof(ChannelMessageRecord));
   if (_queue == NULL) {
@@ -41,12 +83,12 @@ bool HttpChannelForwarder::begin() {
     _queue = NULL;
     return false;
   }
-  HTTP_FWD_DEBUG_PRINTLN("started, url=%s, channel mask=0x%llx", HTTP_FORWARD_URL, (unsigned long long)_channel_mask);
+  HTTP_FWD_DEBUG_PRINTLN("started, url=%s, channel mask=0x%llx", _url, (unsigned long long)_channel_mask);
   return true;
 }
 
 bool HttpChannelForwarder::enqueue(const ChannelMessageInfo& msg) {
-  if (_queue == NULL || !isChannelEnabled(msg.channel_idx)) return false;
+  if (_queue == NULL || !_has_url || !isChannelEnabled(msg.channel_idx)) return false;
 
   ChannelMessageRecord rec;   // ~270 bytes on the caller's stack, copied into the queue
   rec.set(msg);
@@ -100,7 +142,15 @@ void HttpChannelForwarder::taskLoop() {
 }
 
 int HttpChannelForwarder::post(const char* body, size_t len) {
-  const char* url = HTTP_FORWARD_URL;
+  // copy, as the CLI may change them meanwhile
+  char url[HTTP_FORWARD_URL_MAX];
+  char auth[HTTP_FORWARD_AUTH_MAX];
+  portENTER_CRITICAL(&_url_lock);
+  memcpy(url, _url, sizeof(url));
+  memcpy(auth, _auth, sizeof(auth));
+  portEXIT_CRITICAL(&_url_lock);
+
+  if (url[0] == 0) return 0;        // URL removed since queueing: not retryable, message is dropped
   bool https = strncmp(url, "https://", 8) == 0;
 
   // clients are created per request so a failed connection never leaves stale state behind
@@ -118,8 +168,8 @@ int HttpChannelForwarder::post(const char* body, size_t len) {
   http.setTimeout(HTTP_FORWARD_TIMEOUT_MS);
   http.setReuse(false);
   http.addHeader("Content-Type", "application/json");
-  if (HTTP_FORWARD_AUTH[0]) {
-    http.addHeader("Authorization", HTTP_FORWARD_AUTH);
+  if (auth[0]) {
+    http.addHeader("Authorization", auth);
   }
 
   int code = http.POST((uint8_t*)body, len);

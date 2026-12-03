@@ -29,6 +29,9 @@
 #include <helpers/ArduinoHelpers.h>
 #include <helpers/BaseSerialInterface.h>
 #include <helpers/ChannelMessageSink.h>
+#ifdef WITH_HTTP_CHANNEL_FORWARD
+#include <helpers/esp32/HttpChannelForwarder.h>
+#endif
 #include <helpers/IdentityStore.h>
 #include <helpers/SimpleMeshTables.h>
 #include <helpers/StaticPoolPacketManager.h>
@@ -116,6 +119,10 @@ public:
   void setListener(Listener* listener) { _listener = listener; }
   // optional consumer of received channel messages (eg. forwarding them off the mesh), separate from the UI listener
   void setChannelSink(ChannelMessageSink* sink) { _channel_sink = sink; }
+#ifdef WITH_HTTP_CHANNEL_FORWARD
+  // applies the saved http.* settings, enables the http.* CLI commands, and makes it the channel sink
+  void setHttpForwarder(HttpChannelForwarder* forwarder);
+#endif
 
   const char *getNodeName();
   NodePrefs *getNodePrefs();
@@ -235,6 +242,10 @@ private:
 
   void checkCLIRescueCmd();
   bool handleCommand(const char* text, uint32_t sender_timestamp, char* reply);
+#ifdef WITH_HTTP_CHANNEL_FORWARD
+  bool handleHttpCommand(const char* command, uint32_t sender_timestamp, char* reply);
+  HttpChannelForwarder* _http_forwarder = NULL;
+#endif
   void checkSerialInterface();
   bool isValidClientRepeatFreq(uint32_t f) const;
 

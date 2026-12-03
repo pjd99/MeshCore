@@ -267,14 +267,17 @@ void setup() {
     interface_manager.addInterface(InterfaceType::WiFi, &wifi_interface);
   #endif
   #ifdef WITH_HTTP_CHANNEL_FORWARD
-    // only when wifi is on, otherwise messages would just pile up in the queue
-    if (http_forwarder.begin()) {
-      the_mesh.setChannelSink(&http_forwarder);
-    }
+    // only start forwarding when wifi is on, otherwise messages would just pile up in the queue
+    http_forwarder.begin();
   #endif
   } else {
     WIFI_DEBUG_PRINTLN("wifi disabled");
   }
+#endif
+
+#ifdef WITH_HTTP_CHANNEL_FORWARD
+  // always attached, so the http.* CLI commands work even while wifi is off
+  the_mesh.setHttpForwarder(&http_forwarder);
 #endif
 
 // add usb interface

@@ -2195,6 +2195,10 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
   }
 #endif
 
+#ifdef WITH_HTTP_CHANNEL_FORWARD
+  if (handleHttpCommand(command, sender_timestamp, reply)) return true;
+#endif
+
   if (strcmp(command, "board") == 0) {
     strcpy(reply, board.getManufacturerName());
     return true;
@@ -2223,6 +2227,182 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
 
   return false;  // not handled
 }
+
+#ifdef WITH_HTTP_CHANNEL_FORWARD
+#include <helpers/ChannelMask.h>
+
+#define HTTP_MAX_CHANNELS (MAX_GROUP_CHANNELS < 64 ? MAX_GROUP_CHANNELS : 64)
+
+void MyMesh::setHttpForwarder(HttpChannelForwarder* forwarder) {
+  _http_forwarder = forwarder;
+  if (!forwarder->setUrl(_prefs.http_url)) {
+    forwarder->setUrl(NULL);   // can't happen (same size), but fall back to the build default
+  }
+  forwarder->setChannelMask(_prefs.http_channels_set ? _prefs.getHttpChannels()
+                                                     : HttpChannelForwarder::defaultChannelMask());
+  forwarder->setAuth(_prefs.http_auth_set ? _prefs.http_auth : NULL);
+  setChannelSink(forwarder);
+}
+
+// Printable ASCII only (spaces allowed, eg. "Bearer abc"): no CR/LF, so no header injection.
+static bool isValidHttpHeaderValue(const char* value, size_t max_len) {
+  if (strlen(value) >= max_len) return false;
+  for (const char* p = value; *p; p++) {
+    if ((uint8_t)*p < ' ' || (uint8_t)*p > '~') return false;
+  }
+  return true;
+}
+
+static bool isValidHttpUrl(const char* url, size_t max_len) {
+  if (strlen(url) >= max_len) return false;
+  const char* host = strncmp(url, "http://", 7) == 0  ? &url[7]
+                   : strncmp(url, "https://", 8) == 0 ? &url[8] : NULL;
+  if (host == NULL || *host == 0) return false;   // wrong scheme, or no host
+  for (const char* p = url; *p; p++) {
+    if ((uint8_t)*p <= ' ' || *p == 0x7F) return false;   // no spaces or control chars
+  }
+  return true;
+}
+
+// http.* commands. Changes take effect straight away; no reboot needed.
+bool MyMesh::handleHttpCommand(const char* command, uint32_t sender_timestamp, char* reply) {
+  if (_http_forwarder == NULL) return false;
+
+  // http.auth holds a secret, so only from the app or serial, never from a remote admin over the mesh.
+  // The value is never echoed back, only whether one is set.
+  if (memcmp(command, "set http.auth ", 14) == 0 || strcmp(command, "get http.auth") == 0) {
+    if (sender_timestamp != 0) {
+      strcpy(reply, "Error, http.auth is only available locally");
+      return true;
+    }
+    if (command[0] == 'g') {
+      size_t len = _http_forwarder->getAuthLength();
+      if (len) {
+        sprintf(reply, "> set (%d chars)%s", (int)len, _prefs.http_auth_set ? "" : " (default)");
+      } else {
+        sprintf(reply, "> none%s", _prefs.http_auth_set ? "" : " (default)");
+      }
+      return true;
+    }
+    const char* value = &command[14];
+    if (strcmp(value, "default") == 0) {
+      _prefs.http_auth_set = 0;
+      _prefs.http_auth[0] = 0;
+    } else if (strcmp(value, "none") == 0) {
+      _prefs.http_auth_set = 1;
+      _prefs.http_auth[0] = 0;
+    } else if (isValidHttpHeaderValue(value, sizeof(_prefs.http_auth))) {
+      _prefs.http_auth_set = 1;
+      strcpy(_prefs.http_auth, value);
+    } else {
+      sprintf(reply, "Error, printable characters only, max %d chars", (int)sizeof(_prefs.http_auth) - 1);
+      return true;
+    }
+    _http_forwarder->setAuth(_prefs.http_auth_set ? _prefs.http_auth : NULL);
+    savePrefs();
+    strcpy(reply, "OK");
+    return true;
+  }
+
+  if (memcmp(command, "set http.url ", 13) == 0) {
+    const char* url = &command[13];
+    if (strcmp(url, "default") == 0) {
+      _prefs.http_url[0] = 0;
+    } else if (isValidHttpUrl(url, sizeof(_prefs.http_url))) {
+      strcpy(_prefs.http_url, url);
+    } else {
+      sprintf(reply, "Error, must start with http:// or https://, no spaces, max %d chars",
+              (int)sizeof(_prefs.http_url) - 1);
+      return true;
+    }
+    _http_forwarder->setUrl(_prefs.http_url);
+    savePrefs();
+    strcpy(reply, "OK");
+    return true;
+  }
+  if (strcmp(command, "get http.url") == 0) {
+    char url[HTTP_FORWARD_URL_MAX];
+    _http_forwarder->getUrl(url, sizeof(url));
+    snprintf(reply, 160, "> %s%s", url[0] ? url : "(not set)", _prefs.http_url[0] ? "" : " (default)");
+    return true;
+  }
+
+  if (memcmp(command, "set http.channels ", 18) == 0) {
+    const char* arg = &command[18];
+    uint64_t mask;
+    if (strcmp(arg, "default") == 0) {
+      _prefs.http_channels_set = 0;
+      memset(_prefs.http_channels, 0, sizeof(_prefs.http_channels));
+      mask = HttpChannelForwarder::defaultChannelMask();
+    } else if (parseChannelMask(arg, HTTP_MAX_CHANNELS, mask)) {
+      _prefs.setHttpChannels(mask);
+    } else {
+      sprintf(reply, "Error, use eg. 0,3,5 (each 0-%d), all, none or default", HTTP_MAX_CHANNELS - 1);
+      return true;
+    }
+    _http_forwarder->setChannelMask(mask);
+    savePrefs();
+    strcpy(reply, "OK");
+    return true;
+  }
+  if (strcmp(command, "get http.channels") == 0) {
+    uint64_t mask = _http_forwarder->getChannelMask();
+    uint64_t all = HTTP_MAX_CHANNELS == 64 ? ~0ULL : ((1ULL << HTTP_MAX_CHANNELS) - 1);
+    char list[128];
+    if (mask == all) {
+      strcpy(list, "all");
+    } else if (!formatChannelMask(mask, list, sizeof(list))) {
+      strcat(list, ",...");   // only possible with very many channels; list was truncated
+    }
+    sprintf(reply, "> %s%s", list, _prefs.http_channels_set ? "" : " (default)");
+    return true;
+  }
+
+  // get http.chanlist [start]: the channels on this device as index:name, '*' marking those forwarded.
+  // Empty slots are skipped. If the reply fills up, it ends with the index to continue from.
+  if (strcmp(command, "get http.chanlist") == 0 || memcmp(command, "get http.chanlist ", 18) == 0) {
+    int start = command[17] ? atoi(&command[18]) : 0;
+    if (start < 0 || start >= HTTP_MAX_CHANNELS) {
+      sprintf(reply, "Error, start must be 0-%d", HTTP_MAX_CHANNELS - 1);
+      return true;
+    }
+    const size_t max_len = 160;    // fits both the local and the remote reply buffers
+    const size_t more_len = 16;    // room kept for " ... (more: N)"
+    size_t len = sprintf(reply, ">");
+    int shown = 0;
+    for (int i = start; i < HTTP_MAX_CHANNELS; i++) {
+      ChannelDetails ch;
+      if (!getChannel(i, ch) || ch.name[0] == 0) continue;   // empty slot
+      ch.name[sizeof(ch.name) - 1] = 0;
+      char entry[48];
+      int n = snprintf(entry, sizeof(entry), " %d:%s%s", i, ch.name, _http_forwarder->isChannelEnabled(i) ? "*" : "");
+      if (len + n + more_len >= max_len) {
+        sprintf(&reply[len], " ... (more: %d)", i);
+        return true;
+      }
+      strcpy(&reply[len], entry);
+      len += n;
+      shown++;
+    }
+    if (shown == 0) strcpy(&reply[len], start ? " no more channels" : " no channels");
+    return true;
+  }
+
+  if (strcmp(command, "get http.status") == 0) {
+    if (!_http_forwarder->isRunning()) {
+      strcpy(reply, "> off (WiFi not enabled)");
+    } else if (!_http_forwarder->hasUrl()) {
+      strcpy(reply, "> off (no URL)");
+    } else {
+      sprintf(reply, "> sent:%lu failed:%lu dropped:%lu queued:%lu",
+              (unsigned long)_http_forwarder->getNumSent(), (unsigned long)_http_forwarder->getNumFailed(),
+              (unsigned long)_http_forwarder->getNumDropped(), (unsigned long)_http_forwarder->getNumQueued());
+    }
+    return true;
+  }
+  return false;
+}
+#endif
 
 void MyMesh::checkCLIRescueCmd() {
   int len = strlen(cli_command);
