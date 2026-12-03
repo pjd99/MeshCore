@@ -35,8 +35,9 @@ MultiSerialInterface interface_manager;
   #endif
 #endif
 
-// include wifi interface
-#ifdef ENABLE_WIFI_INTERFACE
+// wifi station (connect + reconnect), shared by every feature that needs the network
+#ifdef WIFI_STA_ENABLED
+  #include <WiFi.h>
   #ifndef WIFI_SSID
     #define WIFI_SSID ""
   #endif
@@ -56,11 +57,25 @@ MultiSerialInterface interface_manager;
   #ifndef WIFI_RETRY_TIMEOUT
     #define WIFI_RETRY_TIMEOUT 5000     // RP2040: cap on how long one join may block loop()
   #endif
+#endif
+
+// include wifi interface (companion protocol over TCP)
+#ifdef ENABLE_WIFI_INTERFACE
   #if defined(ESP32) || defined(RP2040_PLATFORM)
     #include <helpers/wifi/SerialWifiInterface.h>
     SerialWifiInterface wifi_interface;
   #else
     #error "SerialWifiInterface is not defined for this platform"
+  #endif
+#endif
+
+// forward group channel messages to an HTTP API
+#ifdef WITH_HTTP_CHANNEL_FORWARD
+  #if defined(ESP32)
+    #include <helpers/esp32/HttpChannelForwarder.h>
+    HttpChannelForwarder http_forwarder;
+  #else
+    #error "HttpChannelForwarder is not defined for this platform"
   #endif
 #endif
 
@@ -123,7 +138,7 @@ void halt() {
 }
 
 /* WIFI RECONNECT TRACKERS */
-#ifdef ENABLE_WIFI_INTERFACE
+#ifdef WIFI_STA_ENABLED
   bool wifi_needs_reconnect = false;
   unsigned long last_wifi_reconnect_attempt = 0;
   char wifi_ssid[33] = WIFI_SSID;   // replaced by stored prefs at boot, if set
@@ -210,8 +225,8 @@ void setup() {
   interface_manager.addInterface(InterfaceType::Bluetooth, &bluetooth_interface);
 #endif
 
-// add wifi interface
-#ifdef ENABLE_WIFI_INTERFACE
+// start wifi station, and add wifi interface if enabled
+#ifdef WIFI_STA_ENABLED
   // use wifi ssid and password from prefs if ssid is not empty, otherwise use the build flag defaults
   if (the_mesh.getNodePrefs()->wifi_ssid[0]) {
     strcpy(wifi_ssid, the_mesh.getNodePrefs()->wifi_ssid);
@@ -247,8 +262,16 @@ void setup() {
 #else
     WiFi.begin(wifi_ssid, wifi_pwd);
 #endif
+  #ifdef ENABLE_WIFI_INTERFACE
     wifi_interface.begin(TCP_PORT);
     interface_manager.addInterface(InterfaceType::WiFi, &wifi_interface);
+  #endif
+  #ifdef WITH_HTTP_CHANNEL_FORWARD
+    // only when wifi is on, otherwise messages would just pile up in the queue
+    if (http_forwarder.begin()) {
+      the_mesh.setChannelSink(&http_forwarder);
+    }
+  #endif
   } else {
     WIFI_DEBUG_PRINTLN("wifi disabled");
   }
@@ -308,7 +331,7 @@ void loop() {
 #endif
   }
 
-#ifdef ENABLE_WIFI_INTERFACE
+#ifdef WIFI_STA_ENABLED
   if (wifi_enabled) {
     // RP2040 has no WiFi event callbacks, so poll the link state instead
   #if defined(RP2040_PLATFORM)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../BaseSerialInterface.h"
+#include "WifiConfig.h"
 #include <WiFi.h>
 
 class SerialWifiInterface : public BaseSerialInterface {
@@ -60,12 +61,3 @@ public:
   bool hasReceivedFrameHeader();
   void resetReceivedFrameHeader();
 };
-
-#if WIFI_DEBUG_LOGGING && ARDUINO
-  #include <Arduino.h>
-  #define WIFI_DEBUG_PRINT(F, ...) Serial.printf("WiFi: " F, ##__VA_ARGS__)
-  #define WIFI_DEBUG_PRINTLN(F, ...) Serial.printf("WiFi: " F "\n", ##__VA_ARGS__)
-#else
-  #define WIFI_DEBUG_PRINT(...) {}
-  #define WIFI_DEBUG_PRINTLN(...) {}
-#endif

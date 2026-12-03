@@ -28,6 +28,7 @@
 #include <RTClib.h>
 #include <helpers/ArduinoHelpers.h>
 #include <helpers/BaseSerialInterface.h>
+#include <helpers/ChannelMessageSink.h>
 #include <helpers/IdentityStore.h>
 #include <helpers/SimpleMeshTables.h>
 #include <helpers/StaticPoolPacketManager.h>
@@ -113,6 +114,8 @@ public:
   void begin();
   void startInterface(BaseSerialInterface &serial);
   void setListener(Listener* listener) { _listener = listener; }
+  // optional consumer of received channel messages (eg. forwarding them off the mesh), separate from the UI listener
+  void setChannelSink(ChannelMessageSink* sink) { _channel_sink = sink; }
 
   const char *getNodeName();
   NodePrefs *getNodePrefs();
@@ -247,6 +250,7 @@ private:
   uint32_t pending_req;   // pending _BINARY_REQ
   BaseSerialInterface *_serial;
   Listener* _listener;
+  ChannelMessageSink* _channel_sink;
 
   ContactsIterator _iter;
   uint32_t _iter_filter_since;

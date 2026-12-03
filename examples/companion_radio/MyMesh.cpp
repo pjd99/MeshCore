@@ -1,7 +1,7 @@
 #include "MyMesh.h"
 
 #include <Arduino.h> // needed for PlatformIO
-#ifdef ENABLE_WIFI_INTERFACE
+#ifdef WIFI_STA_ENABLED
 #include <WiFi.h>
 #endif
 #include <Mesh.h>
@@ -587,14 +587,28 @@ void MyMesh::onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packe
     frame[0] = PUSH_CODE_MSG_WAITING; // send push 'tickle'
     _serial->writeFrame(frame, 1);
   }
-  if (_listener) {
+  if (_listener || _channel_sink) {
     // Get the channel name from the channel index
     ChannelDetails channel_details;
     if (!getChannel(channel_idx, channel_details)) {
       strcpy(channel_details.name, "Unknown");
     }
-    _listener->onChannelMessageRecv(pkt, channel_details, text);
-    _listener->onQueueSizeChanged(offline_queue_len);
+    if (_listener) {
+      _listener->onChannelMessageRecv(pkt, channel_details, text);
+      _listener->onQueueSizeChanged(offline_queue_len);
+    }
+    if (_channel_sink) {
+      ChannelMessageInfo msg;
+      msg.node_name = _prefs.node_name;
+      msg.channel_name = channel_details.name;
+      msg.text = text;
+      msg.timestamp = timestamp;
+      msg.rssi = (int16_t)_radio->getLastRSSI();
+      msg.snr_x4 = (int8_t)(pkt->getSNR() * 4);
+      msg.channel_idx = channel_idx;
+      msg.path_len = path_len;
+      _channel_sink->onChannelMessage(msg);
+    }
   }
 }
 
@@ -899,7 +913,7 @@ void MyMesh::onSendTimeout() {}
 
 MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMeshTables &tables, DataStore& store)
     : BaseChatMesh(radio, *new ArduinoMillis(), rng, rtc, *new StaticPoolPacketManager(16), tables),
-      _serial(NULL), telemetry(MAX_PACKET_PAYLOAD - 4), _store(&store), _listener(NULL), _iter(0) {
+      _serial(NULL), telemetry(MAX_PACKET_PAYLOAD - 4), _store(&store), _listener(NULL), _channel_sink(NULL), _iter(0) {
   _iter_started = false;
   _cli_rescue = false;
   cli_command[0] = 0;
@@ -2129,7 +2143,7 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     return true;
   }
 
-#ifdef ENABLE_WIFI_INTERFACE
+#ifdef WIFI_STA_ENABLED
   if (memcmp(command, "set wifi.ssid ", 14) == 0) {
     StrHelper::strncpy(_prefs.wifi_ssid, &command[14], sizeof(_prefs.wifi_ssid));
     savePrefs();

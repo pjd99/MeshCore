@@ -3,6 +3,7 @@
 #include <helpers/ConfigSerializer.h>
 #include <helpers/CommonRadioPrefs.h>
 #include <helpers/DynamicConfigSerializer.h>
+#include <helpers/wifi/WifiConfig.h>  // defines WIFI_STA_ENABLED
 
 #define TELEM_MODE_DENY            0
 #define TELEM_MODE_ALLOW_FLAGS     1     // use contact.flags
@@ -48,7 +49,7 @@ public:
   char default_scope_name[31];
   uint8_t default_scope_key[16];
   int8_t tz_offset = 0;
-#ifdef ENABLE_WIFI_INTERFACE
+#ifdef WIFI_STA_ENABLED
   #ifndef WIFI_SSID
     #define WIFI_SSID ""
   #endif
@@ -174,7 +175,7 @@ private:
 
   DynamicConfigSerializer custom;
 
-#ifdef ENABLE_WIFI_INTERFACE
+#ifdef WIFI_STA_ENABLED
   class WiFiPrefs : public ConfigSerializer {
     NodePrefs* _parent;
   protected:
@@ -201,13 +202,13 @@ protected:
     def("repeat", repeat);
     def("comp", companion);
     def("custom", custom);
-#ifdef ENABLE_WIFI_INTERFACE
+#ifdef WIFI_STA_ENABLED
     def("wifi", wifi);
 #endif
   }
 public:
   NodePrefs() : radio(this), gps(this), companion(this), custom(&radio)
-#ifdef ENABLE_WIFI_INTERFACE
+#ifdef WIFI_STA_ENABLED
     , wifi(this)
 #endif
   {

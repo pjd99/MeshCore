@@ -3,7 +3,7 @@
 #include "../MyMesh.h"
 #include "target.h"
 #include <time.h>
-#ifdef ENABLE_WIFI_INTERFACE
+#ifdef WIFI_STA_ENABLED
   #include <WiFi.h>
 #endif
 
@@ -281,7 +281,7 @@ public:
 
     if (_page == HomePage::FIRST) {
       display.setColor(UIColor::primary_txt);
-      #ifdef ENABLE_WIFI_INTERFACE
+      #ifdef WIFI_STA_ENABLED
       // smaller unread message ui for wifi variants
       display.setTextSize(1);
       sprintf(tmp, "Unread Msg: %d", _task->getMsgCount());
@@ -303,7 +303,7 @@ public:
       sprintf(tmp, "%02d/%02d/%d", dt.day(), dt.month(), dt.year());
       display.drawTextCentered(display.width() / 2, 80, tmp);
       #endif
-      #ifdef ENABLE_WIFI_INTERFACE
+      #ifdef WIFI_STA_ENABLED
         IPAddress ip = WiFi.localIP();
         snprintf(tmp, sizeof(tmp), "IP: %d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
         display.setTextSize(1);
