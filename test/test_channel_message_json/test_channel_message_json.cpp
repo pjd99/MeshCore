@@ -38,7 +38,64 @@ TEST(ChannelMessageJson, BuildsAllFields) {
   EXPECT_EQ(build(rec("Alice: hello there")),
             "{\"node\":\"Node1\",\"channel_idx\":0,\"channel\":\"Public\",\"sender\":\"Alice\","
             "\"text\":\"hello there\",\"raw\":\"Alice: hello there\",\"ts\":1733000000,"
-            "\"snr\":7.25,\"rssi\":-92,\"path_len\":2}");
+            "\"snr\":7.25,\"rssi\":-92,\"path_len\":2,"
+            "\"devEUI\":\"\",\"rxInfo\":[{\"gatewayID\":\"Tm9kZTE=\"}],\"fCnt\":0,\"fPort\":5,"
+            "\"objectJSON\":\"hello there\"}");
+}
+
+TEST(ChannelMessageJson, ObjectJsonIsEscapedText) {
+  std::string j = build(rec("Sensor: {\"depth\":164,\"battery\":4.14}"));
+  EXPECT_NE(j.find(",\"objectJSON\":\"{\\\"depth\\\":164,\\\"battery\\\":4.14}\"}"), std::string::npos) << j;
+}
+
+static std::string field(const std::string& j, const char* key) {
+  size_t p = j.find(std::string("\"") + key + "\":");
+  if (p == std::string::npos) return "(missing)";
+  p += strlen(key) + 3;
+  size_t e = j.find_first_of(",}]", p);
+  return j.substr(p, e - p);
+}
+
+TEST(ChannelMessageJson, Base64PaddingForAllLengths) {
+  ChannelMessageInfo m = info("A: x");
+  m.node_name = "ab";  EXPECT_EQ(field(build(rec(m)), "gatewayID"), "\"YWI=\"");
+  m.node_name = "abc"; EXPECT_EQ(field(build(rec(m)), "gatewayID"), "\"YWJj\"");
+  m.node_name = "a";   EXPECT_EQ(field(build(rec(m)), "gatewayID"), "\"YQ==\"");
+  m.node_name = "";    EXPECT_EQ(field(build(rec(m)), "gatewayID"), "\"\"");
+  m.node_name = "\xC3\xA9\xFF?>";   // UTF-8 and bytes that give '+' and '/'
+  EXPECT_EQ(field(build(rec(m)), "gatewayID"), "\"w6n/Pz4=\"");
+}
+
+TEST(ChannelMessageJson, DevEuiFromHexSender) {
+  EXPECT_EQ(field(build(rec("b6b0b43843ea2925: {\"depth\":164}")), "devEUI"), "\"trC0OEPqKSU=\"");
+  EXPECT_EQ(field(build(rec("B6B0B43843EA2925: x")), "devEUI"), "\"trC0OEPqKSU=\"");    // upper case
+  EXPECT_EQ(field(build(rec("0000000000000000: x")), "devEUI"), "\"AAAAAAAAAAA=\"");
+  EXPECT_EQ(field(build(rec("b6b0b43843ea2925: t: 1")), "devEUI"), "\"trC0OEPqKSU=\"");  // first ": "
+}
+
+TEST(ChannelMessageJson, DevEuiEmptyWhenSenderNotHex8) {
+  EXPECT_EQ(field(build(rec("Alice: hi")), "devEUI"), "\"\"");
+  EXPECT_EQ(field(build(rec("no sender")), "devEUI"), "\"\"");
+  EXPECT_EQ(field(build(rec("b6b0b43843ea292: x")), "devEUI"), "\"\"");     // 15 digits
+  EXPECT_EQ(field(build(rec("b6b0b43843ea29251: x")), "devEUI"), "\"\"");   // 17 digits
+  EXPECT_EQ(field(build(rec("b6b0b43843ea292g: x")), "devEUI"), "\"\"");    // not hex
+  EXPECT_EQ(field(build(rec("b6b0 b43843ea2925: x")), "devEUI"), "\"\"");   // space
+}
+
+TEST(ChannelMessageJson, FCntFromJsonText) {
+  EXPECT_EQ(field(build(rec("Sensor: {\"depth\":164,\"fCnt\":42}")), "fCnt"), "42");
+  EXPECT_EQ(field(build(rec("Sensor: { \"fCnt\" : 7 , \"x\":1}")), "fCnt"), "7");
+  EXPECT_EQ(field(build(rec("Sensor: {\"fCnt\":4294967295}")), "fCnt"), "4294967295");
+}
+
+TEST(ChannelMessageJson, FCntDefaultsToZero) {
+  EXPECT_EQ(field(build(rec("Alice: fCnt is 5")), "fCnt"), "0");                   // not JSON
+  EXPECT_EQ(field(build(rec("Sensor: {\"depth\":164}")), "fCnt"), "0");           // no fCnt
+  EXPECT_EQ(field(build(rec("Sensor: {\"fCnt\":\"5\"}")), "fCnt"), "0");          // a string
+  EXPECT_EQ(field(build(rec("Sensor: {\"fCnt\":-1}")), "fCnt"), "0");             // negative
+  EXPECT_EQ(field(build(rec("Sensor: {\"fCnt\":1.5}")), "fCnt"), "0");            // not an integer
+  EXPECT_EQ(field(build(rec("Sensor: {\"fCnt\":4294967296}")), "fCnt"), "0");     // too big
+  EXPECT_EQ(field(build(rec("Sensor: {\"a\":\"fCnt\",\"fCnt\":3}")), "fCnt"), "3"); // value, then key
 }
 
 TEST(ChannelMessageJson, NoSenderSeparator) {
@@ -53,7 +110,7 @@ TEST(ChannelMessageJson, SplitsOnFirstSeparatorOnly) {
 
 TEST(ChannelMessageJson, DirectPathIsNull) {
   std::string j = build(rec("A: x", CHANNEL_MSG_PATH_LEN_DIRECT));
-  EXPECT_NE(j.find("\"path_len\":null}"), std::string::npos);
+  EXPECT_NE(j.find("\"path_len\":null,"), std::string::npos);
 }
 
 TEST(ChannelMessageJson, NegativeAndFractionalSnr) {

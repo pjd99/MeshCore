@@ -80,7 +80,68 @@ struct JsonWriter {
     raw("\"", 1);
   }
   void str(const char* s) { str(s, strlen(s)); }
+
+  // writes a quoted standard base64 (with '=' padding) string of the first n bytes of s;
+  // base64 needs no JSON escaping
+  void base64(const char* s, size_t n) {
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const unsigned char* p = (const unsigned char*)s;
+    raw("\"", 1);
+    for (size_t i = 0; i < n && !overflow; i += 3) {
+      uint32_t v = (uint32_t)p[i] << 16;
+      if (i + 1 < n) v |= (uint32_t)p[i + 1] << 8;
+      if (i + 2 < n) v |= p[i + 2];
+      char out[4] = { tbl[(v >> 18) & 63], tbl[(v >> 12) & 63],
+                      i + 1 < n ? tbl[(v >> 6) & 63] : '=', i + 2 < n ? tbl[v & 63] : '=' };
+      raw(out, 4);
+    }
+    raw("\"", 1);
+  }
+  void base64(const char* s) { base64(s, strlen(s)); }
 };
+
+static int hexValue(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+// Decodes exactly 16 hex digits (either case) into 8 bytes. Returns false for anything else.
+static bool decodeHex8(const char* s, size_t n, char out[8]) {
+  if (n != 16) return false;
+  for (int i = 0; i < 8; i++) {
+    int hi = hexValue(s[2 * i]), lo = hexValue(s[2 * i + 1]);
+    if (hi < 0 || lo < 0) return false;
+    out[i] = (char)((hi << 4) | lo);
+  }
+  return true;
+}
+
+static bool isJsonSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+// If body is a JSON object containing "fCnt": <non-negative integer>, returns that value, else 0.
+// A light scan, not a full parser: values over 2^32-1 are treated as missing.
+static uint32_t findFCnt(const char* body) {
+  while (isJsonSpace(*body)) body++;
+  if (*body != '{') return 0;
+  for (const char* p = strstr(body, "\"fCnt\""); p; p = strstr(p + 1, "\"fCnt\"")) {
+    const char* q = p + 6;
+    while (isJsonSpace(*q)) q++;
+    if (*q != ':') continue;   // eg. "fCnt" used as a value, not a key
+    q++;
+    while (isJsonSpace(*q)) q++;
+    if (*q < '0' || *q > '9') return 0;
+    uint64_t v = 0;
+    while (*q >= '0' && *q <= '9') {
+      v = v * 10 + (uint64_t)(*q++ - '0');
+      if (v > 0xFFFFFFFFULL) return 0;
+    }
+    if (*q == '.' || *q == 'e' || *q == 'E') return 0;   // not an integer
+    return (uint32_t)v;
+  }
+  return 0;
+}
 
 }  // namespace
 
@@ -112,6 +173,19 @@ size_t buildChannelMessageJson(char* buf, size_t buf_size, const ChannelMessageR
   } else {
     w.fmt("%u", (unsigned)msg.path_len);
   }
+
+  // LoRaWAN-style uplink fields
+  w.raw(",\"devEUI\":");
+  char dev_eui[8];   // the sender's name as 16 hex digits, eg. "b6b0b43843ea2925" -> "trC0OEPqKSU="
+  if (decodeHex8(text, sender_len, dev_eui)) {
+    w.base64(dev_eui, sizeof(dev_eui));
+  } else {
+    w.raw("\"\"", 2);   // sender isn't 16 hex digits
+  }
+  w.raw(",\"rxInfo\":[{\"gatewayID\":");
+  w.base64(msg.node_name);
+  w.fmt("}],\"fCnt\":%lu,\"fPort\":5,\"objectJSON\":", (unsigned long)findFCnt(body));
+  w.str(body);   // same as "text"; a JSON message stays a string, so it is escaped
   w.raw("}");
 
   if (w.overflow) {
